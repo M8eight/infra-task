@@ -1,0 +1,93 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: silo
+  namespace: app
+spec:
+  type: NodePort
+  selector:
+    app: silo
+  ports:
+    - port: 9000
+      nodePort: 30900
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: silo
+  namespace: app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: silo
+  template:
+    metadata:
+      labels:
+        app: silo
+    spec:
+      containers:
+        - name: silo
+          image: pgsty/silo:latest
+          args: ["server", "/data"]
+          envFrom:
+            - secretRef:
+                name: silo-secret
+          env:
+            - name: MINIO_BROWSER
+              value: "off"
+          ports:
+            - containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /minio/health/ready
+              port: 9000
+            periodSeconds: 5
+          resources:
+            requests:
+              memory: 128Mi
+              cpu: 100m
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: silo-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: silo-data
+  namespace: app
+spec:
+  accessModes: [ "ReadWriteOnce" ]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: silo-init
+  namespace: app
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: init
+          image: pgsty/silo:latest
+          envFrom:
+            - secretRef:
+                name: silo-secret
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              until mc alias set local http://silo:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"; do
+                echo "Waiting for Silo..."; sleep 2
+              done
+              mc mb --ignore-existing local/file-converter-storage
